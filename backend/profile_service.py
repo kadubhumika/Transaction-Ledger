@@ -1,3 +1,4 @@
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 from backend.models import User
 from backend.bank_account_models import BankAccount
@@ -43,6 +44,7 @@ class ProfileService:
         return {"message": "Profile updated successfully"}
 
     def add_balance(self, email, amount, db: Session):
+
         account = db.query(BankAccount).filter(
             BankAccount.user_email == email,
             BankAccount.is_active == True
@@ -51,9 +53,17 @@ class ProfileService:
         if not account:
             return {"error": "Active account not found"}
 
-        account.balance += amount
-        db.commit()
+        # Atomic increment INSIDE the database. The old `account.balance += amount`
+        # computed the new value in Python from a possibly stale read, so a transfer
+        # that committed in between was silently overwritten (a lost update).
+        new_balance = db.execute(
+            update(BankAccount)
+            .where(BankAccount.id == account.id)
+            .values(balance=BankAccount.balance + amount)
+            .returning(BankAccount.balance)
+        ).scalar_one()
 
+        db.commit()
 
         for key in redis_client.scan_iter("search:*"):
             redis_client.delete(key)
@@ -64,5 +74,5 @@ class ProfileService:
 
         return {
             "message": "Balance added successfully",
-            "updated_balance": account.balance
+            "updated_balance": new_balance
         }

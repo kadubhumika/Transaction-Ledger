@@ -1,119 +1,129 @@
-import asyncio
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
+import logging
 from datetime import datetime
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from sqlalchemy import select
+
 from backend.database import SessionLocal
 from backend.models import ScheduledPayment
-from backend.transaction_models import Transaction
-from backend.websocket_manager import manager
-from backend.bank_account_models import BankAccount
+from backend.transfer_core import TransferError, transfer_in_txn
+
+log = logging.getLogger("ledger.scheduler")
 
 scheduler = AsyncIOScheduler()
 
-def execute_scheduled_payments():
-    print("🔥 Scheduler Tick")
+BATCH_SIZE = 100
+
+
+def _run_one(payment_id: int) -> str:
+    """Process ONE due payment in ONE transaction:
+    lock the payment row -> move the money -> mark it completed -> commit.
+    Returns "completed" | "failed" | "skipped" | "error"."""
 
     db = SessionLocal()
 
     try:
-        payments = db.query(ScheduledPayment).filter(
-            ScheduledPayment.status == "pending"
-        ).all()
-
-        print(f"Pending payments found: {len(payments)}")
-
-        for payment in payments:
-
-            print(
-                f" Payment {payment.id} | "
-                f"{payment.sender_email} -> {payment.receiver_email} | "
-                f"{payment.amount} | "
-                f"{payment.status} | "
-                f"{payment.scheduled_time}"
+        # FOR UPDATE SKIP LOCKED: if another worker is already processing this
+        # payment we skip it instead of waiting; if it has already finished, the
+        # status filter no longer matches. Either way it runs exactly once.
+        payment = db.execute(
+            select(ScheduledPayment)
+            .where(
+                ScheduledPayment.id == payment_id,
+                ScheduledPayment.status == "pending"
             )
-            print("NOW =", datetime.now())
-            print("PAYMENT =", payment.scheduled_time)
+            .with_for_update(skip_locked=True)
+        ).scalar_one_or_none()
 
-            if payment.scheduled_time <= datetime.now():
+        if payment is None:
+            db.rollback()
+            return "skipped"
 
-                print(f"Executing payment {payment.id}")
+        try:
+            # payment.amount is a Decimal straight from NUMERIC(18,2). (Money used
+            # to be a float here, so cents had to be rejected: "whole number".)
+            transfer_in_txn(
+                db,
+                sender_email=payment.sender_email,
+                receiver_email=payment.receiver_email,
+                amount=payment.amount,
+                category=payment.category,
+                note=payment.note,
+                check_fraud=False,
+            )
 
-                sender = db.query(BankAccount).filter(
-                    BankAccount.user_email == payment.sender_email,
-                    BankAccount.is_active == True
-                ).first()
+            # money moved + status change commit TOGETHER
+            payment.status = "completed"
+            db.commit()
+            print(f" Payment {payment_id} completed")
+            return "completed"
 
-                receiver = db.query(BankAccount).filter(
-                    BankAccount.user_email == payment.receiver_email,
-                    BankAccount.is_active == True
-                ).first()
+        except TransferError as e:
+            db.rollback()
+            reason = e.payload.get("error") or e.payload.get("status")
+            print(f" Payment {payment_id} failed: {reason}")
 
-                print(f"Sender Account: {sender}")
-                print(f"Receiver Account: {receiver}")
+            db.execute(
+                ScheduledPayment.__table__.update()
+                .where(
+                    ScheduledPayment.id == payment_id,
+                    ScheduledPayment.status == "pending"
+                )
+                .values(status="failed")
+            )
+            db.commit()
+            return "failed"
 
-                if sender:
-                    print(f"Sender Balance: {sender.balance}")
-
-                if not sender or not receiver:
-                    print(" Sender or Receiver not found")
-                    payment.status = "failed"
-                    db.commit()
-                    continue
-
-                if sender.balance >= payment.amount:
-
-                    print(" Balance check passed")
-
-                    sender.balance -= payment.amount
-                    receiver.balance += payment.amount
-
-                    print(
-                        f"New Sender Balance: {sender.balance}"
-                    )
-                    print(
-                        f"New Receiver Balance: {receiver.balance}"
-                    )
-
-                    txn = Transaction(
-                        sender_email=payment.sender_email,
-                        receiver_email=payment.receiver_email,
-                        sender_account_no=sender.account_no,
-                        receiver_account_no=receiver.account_no,
-                        amount=payment.amount,
-                        category=payment.category,
-                        note=payment.note,
-                        status="Sucessfull Transaction"
-                    )
-
-                    db.add(txn)
-
-                    payment.status = "completed"
-
-                    db.commit()
-
-                    print(
-                        f" Payment {payment.id} completed"
-                    )
-
-                else:
-                    print(
-                        f" Insufficient Balance. "
-                        f"Have={sender.balance}, Need={payment.amount}"
-                    )
-
-                    payment.status = "failed"
-                    db.commit()
-
-    except Exception as e:
-        print(f" Scheduler Error: {e}")
+    except Exception:
+        db.rollback()
+        # status stays "pending", so it is retried on the next tick
+        log.exception("scheduled payment %s crashed; will retry", payment_id)
+        return "error"
 
     finally:
         db.close()
+
+
+def execute_scheduled_payments() -> dict:
+
+    summary = {"completed": 0, "failed": 0, "skipped": 0, "error": 0}
+
+    db = SessionLocal()
+
+    try:
+        # scheduled_time is stored as naive UTC (see scheduled_service), so it
+        # must be compared with UTC. The old code used datetime.now(), i.e. the
+        # SERVER'S LOCAL time: on an IST machine every payment due within the next
+        # 5.5 hours ran immediately. (Render runs in UTC, so it only showed locally.)
+        due_ids = db.execute(
+            select(ScheduledPayment.id)
+            .where(
+                ScheduledPayment.status == "pending",
+                ScheduledPayment.scheduled_time <= datetime.utcnow()
+            )
+            .order_by(ScheduledPayment.id)
+            .limit(BATCH_SIZE)
+        ).scalars().all()
+
+    finally:
+        db.close()
+
+    for payment_id in due_ids:
+        summary[_run_one(payment_id)] += 1
+
+    if due_ids:
+        print(f"🔥 Scheduler: {summary}")
+
+    return summary
+
 
 async def start_scheduler():
     scheduler.add_job(
         execute_scheduled_payments,
         "interval",
-        seconds=10
+        seconds=10,
+        max_instances=1,   # never overlap with a still-running tick
+        coalesce=True
     )
     scheduler.start()
     print("🔥 Scheduler started!")

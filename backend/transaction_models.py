@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Numeric
 from backend.database import Base
 
 class Transaction(Base):
@@ -14,7 +14,7 @@ class Transaction(Base):
     sender_account_no = Column(String)
     receiver_account_no = Column(String)
 
-    amount = Column(Integer)
+    amount = Column(Numeric(18, 2))
 
     category = Column(String)
     status = Column(String)

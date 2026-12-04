@@ -600,7 +600,7 @@
 
   <!-- WEBSOCKET -->
 
-  <div class="card active"
+  <div class="card"
        id="websocketPage">
 
     <h2>Connect WebSocket</h2>
@@ -681,7 +681,7 @@
 
   <!-- LOGIN -->
 
-  <div class="card"
+  <div class="card active"
        id="loginPage">
 
     <h2>Login Account</h2>
@@ -1041,10 +1041,6 @@
       id="new_account"
       placeholder="Account Number">
 
-    <input
-      id="new_balance"
-      placeholder="Initial Balance">
-
     <button onclick="createAccount()">
 
       Create
@@ -1087,6 +1083,7 @@
     <h2>Send Money</h2>
 
     <input type="number"
+           step="0.01"
            id="send_amount"
            placeholder="Enter Amount" />
     <input type="text"
@@ -1181,6 +1178,7 @@
     <h2>Add Balance</h2>
 
     <input type="number"
+           step="0.01"
            id="add_balance_amount"
            placeholder="Enter Amount"/>
 
@@ -1208,8 +1206,56 @@ let currentEmail = ""
 let socket = null
 let selectedReceiver = ""
 let searchTimeout
-const BASE_URL = "https://transaction-ledger-tumx.onrender.com";
-const WS_BASE_URL = "wss://transaction-ledger-tumx.onrender.com";
+const BASE_URL = "http://127.0.0.1:8000";
+const WS_BASE_URL = "ws://127.0.0.1:8000";
+
+// ---------------------------------------------------------------------------
+// Authentication helpers
+// ---------------------------------------------------------------------------
+// fetch() + "Authorization: Bearer <jwt>". If the server says 401 (token
+// missing / expired / invalid) the user is sent back to the login page.
+async function authFetch(url, options = {}){
+
+  const token = localStorage.getItem("token")
+
+  options.headers = {
+    ...(options.headers || {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {})
+  }
+
+  const response = await fetch(url, options)
+
+  if(response.status === 401){
+    sessionExpired()
+  }
+
+  return response
+}
+
+let sessionEnding = false
+
+function sessionExpired(){
+
+  if(sessionEnding) return
+
+  sessionEnding = true
+
+  alert("Your session has expired. Please log in again.")
+
+  logoutUser()
+}
+
+// FastAPI errors come as {detail: "text"} or {detail: [{msg: ...}, ...]}
+function apiError(result){
+
+  if(!result) return ""
+
+  if(Array.isArray(result.detail)){
+    return result.detail.map(d => d.msg).join(", ")
+  }
+
+  return result.detail || result.error || ""
+}
 
 function showPage(pageId){
 
@@ -1241,47 +1287,53 @@ function showSection(sectionId){
 
 function connectWebSocket(){
 
-  const email =
-  document.getElementById("ws_email").value
+  const token = localStorage.getItem("token")
 
-  if(!email){
+  if(!token) return
 
-    alert("Enter email")
-    return
-  }
+  // already open or connecting
+  if(socket && socket.readyState <= 1) return
 
-  currentEmail = email
-
-  socket = new WebSocket(
-    `${WS_BASE_URL}/ws/${email}`
-  )
+  socket = new WebSocket(`${WS_BASE_URL}/ws`)
 
   socket.onopen = function(){
 
-    document.getElementById("ws_message").innerHTML =
-    "<span class='success'>WebSocket Connected</span>"
-
-    setTimeout(() => {
-
-      showPage("loginPage")
-
-    }, 1500)
+    // The first message must be the token. (It is not put in the URL, because
+    // URLs end up in server logs.)
+    socket.send(JSON.stringify({ type:"auth", token:token }))
   }
 
-  if(socket){
+  socket.onmessage = async function(event){
 
-    socket.onmessage = async function(event){
+    // control message from the server?
+    try {
 
-  addNotification(event.data)
+      const msg = JSON.parse(event.data)
 
-  await refreshAll()
-}
+      if(msg && msg.type === "auth_ok"){
+
+        document.getElementById("ws_message").innerHTML =
+        "<span class='success'>WebSocket Connected</span>"
+
+        return
+      }
+
+    } catch(e) {}   // not JSON -> a normal notification text
+
+    addNotification(event.data)
+
+    await refreshAll()
   }
 
-  socket.onclose = function(){
+  socket.onclose = function(event){
 
     document.getElementById("ws_message").innerText =
     "Disconnected"
+
+    // 4401 = the server rejected our token
+    if(event.code === 4401){
+      sessionExpired()
+    }
   }
 }
 function openEditProfileModal(){
@@ -1316,7 +1368,7 @@ async function updateProfile(){
   const email =
   localStorage.getItem("email")
 
-  const response = await fetch(
+  const response = await authFetch(
     `${BASE_URL}/profile/${email}`,
     {
       method:"PUT",
@@ -1368,7 +1420,7 @@ async function addBalance(){
   const email = localStorage.getItem("email")
   const amount = document.getElementById("add_balance_amount").value
 
-  const response = await fetch(`${BASE_URL}/add-balance`, {
+  const response = await authFetch(`${BASE_URL}/add-balance`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1378,7 +1430,7 @@ async function addBalance(){
   })
 
   const result = await response.json()
-  alert(result.message || result.error)
+  alert(result.message || apiError(result))
 
   closeAddBalanceModal()
 
@@ -1390,7 +1442,7 @@ async function addBalance(){
 async function loadTransactions(){
   const email = localStorage.getItem("email")
 
-  const response = await fetch(
+  const response = await authFetch(
     `${BASE_URL}/history/${email}`
   )
 
@@ -1538,19 +1590,39 @@ async function login(){
     alert("Backend server not running")
   }
 }
-function downloadStatement(){
+async function downloadStatement(){
 
   const email =
   localStorage.getItem("email")
 
-  window.open(
+  const response = await authFetch(
     `${BASE_URL}/download-statement/${email}`
   )
+
+  if(!response.ok){
+    alert("Could not download the statement")
+    return
+  }
+
+  const blob = await response.blob()
+
+  const url = URL.createObjectURL(blob)
+
+  const link = document.createElement("a")
+
+  link.href = url
+  link.download = "statement.pdf"
+
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+
+  URL.revokeObjectURL(url)
 }
 async function schedulePayment(){
   const senderEmail = localStorage.getItem("email");
 
-  const response = await fetch(`${BASE_URL}/schedule-payment`, {
+  const response = await authFetch(`${BASE_URL}/schedule-payment`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1565,7 +1637,7 @@ async function schedulePayment(){
   });
 
   const result = await response.json();
-  alert(result.message || "Payment Scheduled Successfully");
+  alert(result.message || apiError(result) || "Payment Scheduled Successfully");
 
   closeModal();
 
@@ -1590,7 +1662,7 @@ async function loadAnalytics(){
   const email =
   localStorage.getItem("email")
 
-  const response = await fetch(
+  const response = await authFetch(
     `${BASE_URL}/analytics/${email}`
   )
 
@@ -1619,7 +1691,7 @@ async function loadAnalytics(){
 async function loadAccounts(){
   const email = localStorage.getItem("email");
 
-  const response = await fetch(`${BASE_URL}/accounts/${email}`);
+  const response = await authFetch(`${BASE_URL}/accounts/${email}`);
 
   const data = await response.json();
 
@@ -1664,14 +1736,14 @@ async function switchAccount(){
   const account_no = document.getElementById("account_selector").value
   const email = localStorage.getItem("email")
 
-  const response = await fetch(`${BASE_URL}/accounts/switch`, {
+  const response = await authFetch(`${BASE_URL}/accounts/switch`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, account_no })
   })
 
   const result = await response.json()
-  alert(result.message)
+  alert(result.message || apiError(result))
 
   // 🚀 FIX: Load fresh database data first, THEN repaint the browser layout
   await loadDashboard(email)
@@ -1717,9 +1789,9 @@ async function verifyOTP(){
 
     if(result.token){
       localStorage.setItem("token", result.token);
-      localStorage.setItem("email", data.email);
+      localStorage.setItem("email", result.email || data.email);
 
-      document.getElementById("token_box").innerText = result.token;
+      connectWebSocket();
 
       // Safe backdrop execution loops
       try { await loadDashboard(data.email); } catch(e) {}
@@ -1740,7 +1812,7 @@ async function verifyOTP(){
 
 async function loadDashboard(email){
 
-  const response = await fetch(
+  const response = await authFetch(
     `${BASE_URL}/profile/${email}`
   )
 
@@ -1782,7 +1854,7 @@ async function loadAllUsers(){
 
   try{
 
-    const response = await fetch(
+    const response = await authFetch(
       `${BASE_URL}/search/a`
     )
 
@@ -1808,7 +1880,6 @@ async function loadAllUsers(){
 
         <p>${user.bank_name}</p>
 
-        <p>₹${user.balance}</p>
 
         <button
           class="send-btn"
@@ -1847,7 +1918,7 @@ async function searchUsers(){
         return
       }
 
-      const response = await fetch(
+      const response = await authFetch(
         `${BASE_URL}/search/${query}`
       )
       const result = await response.json()
@@ -1875,7 +1946,6 @@ async function searchUsers(){
 
           <p>${user.email}</p>
 
-          <p>₹${user.balance}</p>
 
           <button
             class="send-btn"
@@ -1930,7 +2000,7 @@ async function createAccount(){
   const email =
     localStorage.getItem("email")
 
-  const response = await fetch(
+  const response = await authFetch(
     `${BASE_URL}/accounts/create`,
     {
       method:"POST",
@@ -1938,21 +2008,17 @@ async function createAccount(){
         "Content-Type":"application/json"
       },
       body:JSON.stringify({
-        email,
         bank_name:
           document.getElementById("new_bank").value,
         account_no:
-          document.getElementById("new_account").value,
-        balance:Number(
-          document.getElementById("new_balance").value
-        )
+          document.getElementById("new_account").value
       })
     }
   )
 
   const result = await response.json()
 
-  alert(result.message)
+  alert(result.message || apiError(result))
 
 closeCreateAccountModal()
 
@@ -1995,7 +2061,7 @@ async function confirmSendMoney(){
       bodyData.scheduled_time = scheduledTime;
     }
 
-    const response = await fetch(endpoint, {
+    const response = await authFetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyData)
@@ -2004,7 +2070,7 @@ async function confirmSendMoney(){
     const result = await response.json();
 
     // Fallback gracefully if backend uses result.message, result.detail, or result.error
-    alert(result.message || result.detail || result.error || "Action Processed");
+    alert(result.message || apiError(result) || "Action Processed");
 
     closeModal();
 
@@ -2057,10 +2123,34 @@ function toggleDarkMode(){
 
 function logoutUser(){
 
+  if(socket) socket.close()
+
   localStorage.clear()
 
   location.reload()
 }
+
+
+// Page (re)load: if we still have a token, check it with the server and go
+// straight back to the dashboard instead of the login form.
+window.addEventListener("load", async () => {
+
+  if(!localStorage.getItem("token")) return
+
+  try {
+
+    const response = await authFetch(`${BASE_URL}/auth/me`)   // 401 => sessionExpired()
+
+    if(!response.ok) return
+
+    connectWebSocket()
+
+    await refreshAll()
+
+    showPage("dashboardPage")
+
+  } catch(e) { console.log(e) }
+})
 
 </script>
 

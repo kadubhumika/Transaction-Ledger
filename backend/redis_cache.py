@@ -1,21 +1,17 @@
-import os
 import json
-import redis
+
+from backend.redis_client import redis_client
+
 
 class RedisCache:
+
     def __init__(self):
-        redis_url = os.environ.get("REDIS_URL")
-        if redis_url:
-            self.redis_client = redis.Redis.from_url(redis_url, decode_responses=True)
-        else:
-            self.redis_client = redis.Redis(
-                host="localhost",
-                port=6380,
-                decode_responses=True
-            )
+        # One shared connection pool, configured in exactly one place (config.py).
+        self.redis_client = redis_client
 
     def save_balance(self, email, balance):
-        self.redis_client.set(f"balance:{email}", balance)
+        # Redis stores text; it cannot take a Decimal. str(Decimal) is exact ("989.50").
+        self.redis_client.set(f"balance:{email}", str(balance))
 
     def get_balance(self, email):
         return self.redis_client.get(f"balance:{email}")

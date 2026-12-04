@@ -1,4 +1,8 @@
+from typing import Optional
+
 from pydantic import BaseModel
+
+from backend.money import Money
 
 
 class UpdateProfileData(BaseModel):
@@ -12,6 +16,9 @@ class UpdateProfileData(BaseModel):
 
 class AddBalanceData(BaseModel):
 
-    email: str
+    # Ignored: the account credited is always the logged-in user's.
+    email: Optional[str] = None
 
-    amount: int
+    # Money (not PositiveMoney): zero / negative / too-large amounts are rejected by
+    # the route with a clear 400 message (see MAX_TOPUP in profile_routes.py).
+    amount: Money

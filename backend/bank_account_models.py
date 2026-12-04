@@ -1,8 +1,14 @@
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey
+from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, CheckConstraint, Numeric
 from backend.database import Base
 
 class BankAccount(Base):
     __tablename__ = "bank_accounts"
+
+    # Last line of defence: even a bug elsewhere cannot overdraw an account.
+    # (Applied to existing databases by Alembic migration 0002.)
+    __table_args__ = (
+        CheckConstraint("balance >= 0", name="ck_balance_non_negative"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
 
@@ -12,6 +18,6 @@ class BankAccount(Base):
 
     account_no = Column(String, unique=True)
 
-    balance = Column(Integer, default=0)
+    balance = Column(Numeric(18, 2), default=0)
 
     is_active = Column(Boolean, default=False)

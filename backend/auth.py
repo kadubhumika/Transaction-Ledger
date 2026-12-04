@@ -17,11 +17,14 @@ from backend.core import (
 class SignupValidator:
     def validate(self, data):
         if not validate_password(data.password):
-            return False, "Weak password"
+            return False, (
+                "Password must be 8-128 characters and include an uppercase "
+                "letter, a lowercase letter and a digit"
+            )
         if not validate_aadhaar(data.aadhaar_no):
-            return False, "Invalid Aadhaar"
+            return False, "Invalid Aadhaar Aadhaar Must be of 12 digits"
         if not validate_accountNo(data.account_no):
-            return False, "Invalid account number"
+            return False, "Invalid account number Please enter a valid account number"
         return True, "Validation successful"
 
 # this accound shpuld be svae in postgres database

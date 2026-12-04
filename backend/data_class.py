@@ -1,58 +1,44 @@
-from pydantic import BaseModel, EmailStr
 from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel, EmailStr, Field, ConfigDict
+
+from backend.money import PositiveMoney
 
 
 class SignupData(BaseModel):
-
     name: str
-
     email: EmailStr
-
     password: str
-
     phone_no: str
-
     bank_name: str
-
     aadhaar_no: str
-
     account_no: str
 
 
-
 class LoginData(BaseModel):
-
     email: EmailStr
-
     password: str
 
 
 class OTPVerifyData(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     email: EmailStr
+    otp: str = Field(
+        min_length=6,
+        max_length=6,
+        pattern=r"^[0-9]{6}$",
+        description="A six-digit numeric one-time password.",
+    )
 
-    otp: str
 
 class ScheduledPaymentCreate(BaseModel):
-
-    sender_email: str
-
+    # Ignored for identity: always the logged-in user (from the token).
+    sender_email: Optional[str] = None
     receiver_email: str
-
-    amount: float
-
+    amount: PositiveMoney
     category: str
-
     note: str
-
     scheduled_date: str
-
     scheduled_time: str
-
-# dataa_class for GenicAccount(
-# inheristance
-# hdfs(account_no_of thst_bank, issued_date),sbi() , etc bankk
-
-# Trascatiion data c;lss
-# ledgerc dataclss
-# crete dts c;lasl of all we nned nnedde in project s

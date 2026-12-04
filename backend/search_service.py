@@ -10,9 +10,9 @@ class SearchService:
 
     def search_user(self, query: str, db: Session):
 
-        cached_users = cache.get_cache(
-            f"search:{query}"
-        )
+        cache_key = f"search:v2:{query.lower()}"
+
+        cached_users = cache.get_cache(cache_key)
 
         if cached_users:
             return {
@@ -23,12 +23,11 @@ class SearchService:
         users = db.query(User).filter(
             User.name.ilike(f"%{query}%") |
             User.email.ilike(f"%{query}%")
-        ).all()
+        ).limit(20).all()
 
         result = []
 
         for user in users:
-            # Query the active bank account details for this user
             account = db.query(BankAccount).filter(
                 BankAccount.user_email == user.email,
                 BankAccount.is_active == True
@@ -37,15 +36,9 @@ class SearchService:
             result.append({
                 "name": user.name,
                 "email": user.email,
-                "bank_name": account.bank_name if account else "N/A",
-                "balance": account.balance if account else 0,
-                "account_no": account.account_no if account else "N/A"
+                "bank_name": account.bank_name if account else "N/A"
             })
-
-        cache.set_cache(
-            f"search:{query}",
-            result
-        )
+        cache.save_cache(cache_key, result)
 
         return {
             "source": "postgres",

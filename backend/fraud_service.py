@@ -1,47 +1,53 @@
-import time
+from decimal import Decimal
+
+from backend.config import settings
 from backend.redis_cache import RedisCache
-from backend.models import User
-from sqlalchemy.orm import Session
 
 cache = RedisCache()
+
 
 class FraudService:
 
     def __init__(self):
-        self.VELOCITY_LIMIT = 3          # max txns per minute
-        self.AMOUNT_MULTIPLIER = 3       # anomaly threshold
 
-    def calculate_risk(self, sender: User, receiver: User, amount: int):
+        self.VELOCITY_LIMIT = settings.FRAUD_VELOCITY_LIMIT   # max txns per minute
+        self.AMOUNT_MULTIPLIER = 3                                         # anomaly threshold
+        self.enabled = settings.FRAUD_ENABLED
+
+    def calculate_risk(self, sender, receiver, amount: Decimal):
+        """`sender` / `receiver` are BankAccount rows."""
+
+        if not self.enabled:
+            return 0
+
         risk = 0
+        r = cache.redis_client
 
-        # 1. Velocity Check (Redis)
-        key = f"txn_count:{sender.email}"
-        count = cache.get_cache(key)
-
-        if count is None:
-            count = 0
-        else:
-            count = int(count)
-
-        count += 1
-        cache.set_cache(key, count)
-        cache.redis_client.expire(key, 60)
+        # 1. Velocity check.
+        #    The old version did get -> +1 -> set, so two simultaneous requests
+        #    both read the same count and one increment was lost. INCR is atomic.
+        #    SET NX EX creates the key WITH its 60s expiry in one step, so a crash
+        #    between "create" and "expire" can never leave a counter that lives forever.
+        key = f"txn_count:{sender.user_email}"
+        r.set(key, 0, ex=60, nx=True)
+        count = r.incr(key)
 
         if count > self.VELOCITY_LIMIT:
             risk += 40
 
         # 2. Amount anomaly (based on balance)
-        if amount > (sender.balance * 0.5):
+        # Decimal thresholds: comparing money with floats can be off by a hair.
+        if amount > (sender.balance * Decimal("0.5")):
             risk += 30
 
-        # 3. New recipient check
-        rec_key = f"recipients:{sender.email}:{receiver.email}"
-        if not cache.get_cache(rec_key):
+        # 3. New recipient check. SET NX is atomic "first time we see this pair".
+        rec_key = f"recipients:{sender.user_email}:{receiver.user_email}"
+
+        if r.set(rec_key, 1, nx=True):
             risk += 20
-            cache.set_cache(rec_key, True)
 
         # 4. Large absolute transfer
-        if amount > 100000:
+        if amount > Decimal("100000"):
             risk += 30
 
         return min(risk, 100)

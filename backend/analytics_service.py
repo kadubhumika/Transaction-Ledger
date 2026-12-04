@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from backend.database import SessionLocal
@@ -7,7 +9,18 @@ from backend.bank_account_models import BankAccount
 
 def get_user_analytics(email: str):
 
+    # Closed in `finally`: the early "no active account" return used to leak
+    # the session.
     db: Session = SessionLocal()
+
+    try:
+        return _compute_analytics(email, db)
+
+    finally:
+        db.close()
+
+
+def _compute_analytics(email: str, db: Session):
 
     active_account = db.query(
         BankAccount
@@ -18,10 +31,10 @@ def get_user_analytics(email: str):
 
     if not active_account:
         return {
-            "total_sent": 0,
-            "total_received": 0,
+            "total_sent": Decimal("0.00"),
+            "total_received": Decimal("0.00"),
             "top_category": "None",
-            "monthly_spending": 0
+            "monthly_spending": Decimal("0.00")
         }
     total_sent = db.query(
         func.sum(Transaction.amount)
@@ -57,8 +70,9 @@ def get_user_analytics(email: str):
     ).order_by(
         func.sum(Transaction.amount).desc()
     ).first()
-    current_month = datetime.now().month
-    current_year = datetime.now().year
+    # created_at is stored in UTC, so compare with UTC (not the server's local clock)
+    current_month = datetime.utcnow().month
+    current_year = datetime.utcnow().year
     monthly_spending = db.query(
         func.sum(Transaction.amount)
     ).filter(
@@ -79,11 +93,10 @@ def get_user_analytics(email: str):
         ) == current_year
     ).scalar()
 
-    db.close()
-
+    # SUM() of NUMERIC(18,2) is an exact Decimal (None when there are no rows).
     return {
-        "total_sent": total_sent or 0,
-        "total_received": total_received or 0,
+        "total_sent": total_sent or Decimal("0.00"),
+        "total_received": total_received or Decimal("0.00"),
         "top_category": top_category_data[0] if top_category_data else "None",
-        "monthly_spending": monthly_spending or 0
+        "monthly_spending": monthly_spending or Decimal("0.00")
     }

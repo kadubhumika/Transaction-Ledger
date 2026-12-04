@@ -1,60 +1,60 @@
-import os
+"""Brevo transactional email delivery."""
+import logging
+
 import requests
 
+from backend.config import settings
+
+logger = logging.getLogger(__name__)
+
+BREVO_URL = "https://api.brevo.com/v3/smtp/email"
+
+
 def send_email_otp(email: str, otp: str) -> bool:
-    """
-    Sends a real automated login OTP via Brevo's Web HTTP API.
-    Bypasses port blocking restrictions on cloud platforms like Render.
-    """
-    # ✅ FIX 1: Correct Brevo Transactional Email Endpoint
-    url ="https://api.brevo.com/v3/smtp/email"
-
-    api_key = os.getenv("SMTP_PASSWORD")
-
+    """Send a login OTP. Return True only when Brevo accepts the request."""
+    api_key = settings.BREVO_API_KEY.get_secret_value().strip()
     if not api_key:
-        print(f" Brevo API Error: SMTP_PASSWORD environment variable is missing!")
+        logger.error("OTP email delivery is unavailable: BREVO_API_KEY is not configured")
+        return False
+
+    sender_email = settings.BREVO_SENDER_EMAIL.strip()
+    if not sender_email:
+        logger.error("OTP email delivery is unavailable: sender email is not configured")
         return False
 
     headers = {
         "accept": "application/json",
         "api-key": api_key,
-        "content-type": "application/json"
+        "content-type": "application/json",
     }
-
-    # ✅ FIX 2: Single curly braces around {otp}
     payload = {
-        "sender": {
-            "name": "RBI Ledger",
-            "email": "kadubhumika2468@gmail.com"  # Ensure this is a verified sender in Brevo!
-        },
-        "to": [
-            {
-                "email": email
-            }
-        ],
+        "sender": {"name": "RBI Ledger", "email": sender_email},
+        "to": [{"email": email}],
         "subject": "RBI Ledger - Your Secure Login OTP",
-        "htmlContent": f"""
-            <html>
-                <body>
-                    <h2>Secure Authentication Verification</h2>
-                    <p>Your automated login OTP code is <strong>{otp}</strong>.</p>
-                    <p>This code is valid for 5 minutes. Please do not share it with anyone.</p>
-                </body>
-            </html>
-        """
+        "htmlContent": (
+            "<html><body>"
+            "<h2>Secure Authentication Verification</h2>"
+            f"<p>Your login OTP is <strong>{otp}</strong>.</p>"
+            "<p>This code is valid for 5 minutes. Do not share it with anyone.</p>"
+            "</body></html>"
+        ),
     }
 
     try:
-        response = requests.post(url, json=payload, headers=headers)
-
-        # ✅ FIX 3: Single curly braces for response data logging
-        if response.status_code in [200, 201, 202]:
-            print(f" Automated OTP sent successfully to {email} via Brevo Web API!")
-            return True
-        else:
-            print(f" Brevo API Response Error [{response.status_code}]: {response.text}")
-            return False
-
-    except Exception as e:
-        print(f" HTTP Email Sync Exception: {str(e)}")
+        response = requests.post(
+            BREVO_URL,
+            json=payload,
+            headers=headers,
+            timeout=(3.05, 10),
+        )
+    except requests.RequestException:
+        # Do not log recipient, OTP, API key, request body, or provider response.
+        logger.exception("OTP email delivery request failed")
         return False
+
+    if response.status_code in (200, 201, 202):
+        logger.info("Brevo accepted an OTP email request")
+        return True
+
+    logger.error("Brevo rejected OTP email delivery (HTTP %s)", response.status_code)
+    return False

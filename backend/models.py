@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, Float
+from sqlalchemy import Column, Integer, String, Boolean, Numeric
 
 from backend.database import Base
 from sqlalchemy import DateTime
@@ -34,7 +34,7 @@ class ScheduledPayment(Base):
 
     receiver_email = Column(String)
 
-    amount = Column(Float)
+    amount = Column(Numeric(18, 2))
 
     category = Column(String)
 

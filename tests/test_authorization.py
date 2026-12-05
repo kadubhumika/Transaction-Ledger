@@ -223,8 +223,9 @@ def test_email_comparison_ignores_case(client, monkeypatch):
 
 # ============================================================ send-money
 def send(client, user, to, amount, **extra):
+    import uuid
     body = {"receiver_email": to.email, "amount": amount, "category": "c", "note": "n", **extra}
-    return client.post("/send-money", json=body, headers=user.h)
+    return client.post("/send-money", json=body, headers={**user.h, "Idempotency-Key": str(uuid.uuid4())})
 
 
 def test_transfer_uses_the_token_identity(client, monkeypatch):

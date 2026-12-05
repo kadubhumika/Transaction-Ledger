@@ -4,6 +4,7 @@ import itertools
 import random
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
@@ -133,7 +134,7 @@ def test_120_parallel_http_requests_never_overdraw():
     async def storm():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://t") as c:
-            return await asyncio.gather(*[c.post("/send-money", json=body, headers=headers)
+            return await asyncio.gather(*[c.post("/send-money", json=body, headers={**headers, "Idempotency-Key": str(uuid.uuid4())})
                                           for _ in range(120)])
 
     bodies = [r.json() for r in asyncio.run(storm())]
@@ -310,6 +311,73 @@ def test_database_itself_refuses_a_negative_balance():
         assert "ck_balance_non_negative" in str(e.value)
 
 
+def test_idempotency_key_replays_same_transfer_without_moving_money_twice():
+    make_user("a@x.com", 500)
+    make_user("b@x.com", 0)
+    headers = {
+        "Authorization": f"Bearer {core.create_jwt('a@x.com')}",
+        "Idempotency-Key": "same-transfer-request-0001",
+    }
+    body = {"receiver_email": "b@x.com", "amount": 100, "category": "t", "note": "n"}
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            first = await c.post("/send-money", json=body, headers=headers)
+            second = await c.post("/send-money", json=body, headers=headers)
+            return first.json(), second.json()
+
+    first, second = asyncio.run(go())
+    assert first["message"] == "Transaction successful"
+    assert second["message"] == "Transaction already processed"
+    assert first["transaction_id"] == second["transaction_id"]
+    assert balance_of("a@x.com") == 400 and balance_of("b@x.com") == 100
+    assert txn_count() == 1
+
+
+def test_idempotency_key_cannot_be_reused_for_different_payload():
+    make_user("a@x.com", 500)
+    make_user("b@x.com", 0)
+    make_user("c@x.com", 0)
+    headers = {
+        "Authorization": f"Bearer {core.create_jwt('a@x.com')}",
+        "Idempotency-Key": "same-transfer-request-0002",
+    }
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            await c.post("/send-money", json={"receiver_email": "b@x.com", "amount": 100, "category": "t", "note": "n"}, headers=headers)
+            return await c.post("/send-money", json={"receiver_email": "c@x.com", "amount": 100, "category": "t", "note": "n"}, headers=headers)
+
+    response = asyncio.run(go())
+    assert response.json()["status_code"] == 409
+    assert balance_of("a@x.com") == 400
+    assert balance_of("b@x.com") == 100 and balance_of("c@x.com") == 0
+    assert txn_count() == 1
+
+
+def test_frozen_account_cannot_send_or_receive():
+    make_user("a@x.com", 500)
+    make_user("b@x.com", 0)
+    with SessionLocal() as db:
+        db.query(BankAccount).filter(BankAccount.user_email == "a@x.com").update({"account_status": "FROZEN"})
+        db.commit()
+    status, result = transfer("a@x.com", "b@x.com", 10)
+    assert status == "fail" and "frozen" in result["error"]
+    assert balance_of("a@x.com") == 500
+
+
+def test_daily_transfer_limit_is_enforced(monkeypatch):
+    from decimal import Decimal
+    from backend.config import settings
+    monkeypatch.setattr(settings, "DAILY_TRANSFER_LIMIT", Decimal("50.00"))
+    make_user("a@x.com", 500)
+    make_user("b@x.com", 0)
+    assert transfer("a@x.com", "b@x.com", 40)[0] == "ok"
+    status, result = transfer("a@x.com", "b@x.com", 20)
+    assert status == "fail" and result["error"] == "Daily transfer limit exceeded"
+    assert balance_of("a@x.com") == 460 and balance_of("b@x.com") == 40
+
+
 def test_cache_failure_after_commit_does_not_become_an_error(monkeypatch):
     import backend.transaction_service as ts
     make_user("a@x.com", 1000); make_user("b@x.com", 0)
@@ -321,7 +389,7 @@ def test_cache_failure_after_commit_does_not_become_an_error(monkeypatch):
     async def go():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://t") as c:
-            return await c.post("/send-money", json=body, headers=headers)
+            return await c.post("/send-money", json=body, headers={**headers, "Idempotency-Key": str(uuid.uuid4())})
 
     r = asyncio.run(go())
     assert r.status_code == 200 and r.json()["message"] == "Transaction successful"

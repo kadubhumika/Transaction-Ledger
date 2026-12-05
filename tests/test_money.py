@@ -1,5 +1,6 @@
 """Phase 5: money is exact (Decimal / NUMERIC(18,2)), validated, and never a float."""
 import json
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -51,7 +52,7 @@ def transfer(sender, receiver, amount):
 
 
 def send(sender, receiver, amount):
-    return client.post("/send-money", headers=auth(sender), json={
+    return client.post("/send-money", headers={**auth(sender), "Idempotency-Key": str(uuid.uuid4())}, json={
         "receiver_email": receiver, "amount": amount, "category": "food", "note": "n"})
 
 

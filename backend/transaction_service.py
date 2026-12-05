@@ -25,7 +25,7 @@ def invalidate_search_cache():
 
 class TransactionService:
 
-    async def send_money(self, data, db: Session):
+    async def send_money(self, data, db: Session, idempotency_key: str):
 
         # The database work is blocking. Run in the threadpool so one transfer
         # waiting on a row lock does not freeze the whole server (WebSockets
@@ -40,6 +40,7 @@ class TransactionService:
                 amount=data.amount,
                 category=data.category,
                 note=data.note,
+                idempotency_key=idempotency_key,
             )
 
         except TransferError as e:
@@ -47,10 +48,19 @@ class TransactionService:
             if e.payload.get("status") == "blocked":
                 await self._notify(
                     data.sender_email,
-                    f"🚨 Transaction BLOCKED due to risk score: {e.payload['risk_score']}"
+                    f" Transaction BLOCKED due to risk score: {e.payload['risk_score']}"
                 )
 
             return e.payload
+
+        # A replay returns the original transaction without repeating notifications.
+        if result.get("idempotency_replayed"):
+            return {
+                "message": "Transaction already processed",
+                "risk_score": result["risk_score"],
+                "transaction_id": result["transaction_id"],
+                "idempotent_replay": True,
+            }
 
         # ---- after the commit. The money has ALREADY moved, so a failure here
         # (Redis down, closed socket) must never become an error response: the
@@ -64,7 +74,7 @@ class TransactionService:
             if result["risk_score"] >= 40:
                 await manager.send_personal_message(
                     result["sender_email"],
-                    f"⚠️ Warning: risk score {result['risk_score']}"
+                    f" Warning: risk score {result['risk_score']}"
                 )
 
             await manager.send_personal_message(

@@ -16,9 +16,7 @@ BATCH_SIZE = 100
 
 
 def _run_one(payment_id: int) -> str:
-    """Process ONE due payment in ONE transaction:
-    lock the payment row -> move the money -> mark it completed -> commit.
-    Returns "completed" | "failed" | "skipped" | "error"."""
+
 
     db = SessionLocal()
 
@@ -50,6 +48,7 @@ def _run_one(payment_id: int) -> str:
                 category=payment.category,
                 note=payment.note,
                 check_fraud=False,
+                idempotency_key=f"scheduled-payment:{payment.id}",
             )
 
             # money moved + status change commit TOGETHER
@@ -91,10 +90,7 @@ def execute_scheduled_payments() -> dict:
     db = SessionLocal()
 
     try:
-        # scheduled_time is stored as naive UTC (see scheduled_service), so it
-        # must be compared with UTC. The old code used datetime.now(), i.e. the
-        # SERVER'S LOCAL time: on an IST machine every payment due within the next
-        # 5.5 hours ran immediately. (Render runs in UTC, so it only showed locally.)
+
         due_ids = db.execute(
             select(ScheduledPayment.id)
             .where(

@@ -12,6 +12,19 @@ log = logging.getLogger("ledger.scheduler")
 
 scheduler = AsyncIOScheduler()
 
+
+def run_ledger_reconciliation():
+    """Hourly audit of journal balance, bank balances and Redis cache."""
+    from backend.reconciliation_service import reconcile
+    db = SessionLocal()
+    try:
+        return reconcile(db, check_cache=True)
+    except Exception:
+        log.exception("ledger reconciliation job failed")
+        return {"ok": False, "error": "reconciliation_failed"}
+    finally:
+        db.close()
+
 BATCH_SIZE = 100
 
 
@@ -121,5 +134,6 @@ async def start_scheduler():
         max_instances=1,   # never overlap with a still-running tick
         coalesce=True
     )
+    scheduler.add_job(run_ledger_reconciliation, "interval", hours=1, max_instances=1, coalesce=True)
     scheduler.start()
     print("🔥 Scheduler started!")

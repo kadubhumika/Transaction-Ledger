@@ -14,6 +14,7 @@ from backend.fraud_service import FraudService
 from backend.money import CENT
 from backend.transaction_models import Transaction
 from backend.transfer_models import TransferHold
+from backend.ledger_service import post_transfer
 
 TransactionModel = Transaction
 
@@ -200,6 +201,9 @@ def transfer_in_txn(
     )
     db.add(txn)
     db.flush()
+
+    # Post matching debit/credit entries in this same transaction.
+    post_transfer(db, transaction=txn, sender=sender, receiver=receiver)
 
     hold = TransferHold(
         transaction_id=txn.id,

@@ -91,6 +91,14 @@ def _run_recurring_one(payment_id: int) -> str:
             db.rollback()
             return "skipped"
 
+        # Re-check after acquiring the row lock.
+        # Another worker may already have processed this payment.
+        now = datetime.utcnow()
+
+        if payment.next_run_at is None or payment.next_run_at > now:
+            db.rollback()
+            return "skipped"
+
         scheduled_for = payment.next_run_at
         occurrence = db.execute(
             select(RecurringPaymentOccurrence)

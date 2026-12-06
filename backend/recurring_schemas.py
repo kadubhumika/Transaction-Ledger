@@ -4,6 +4,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.money import PositiveMoney
+from decimal import Decimal
 
 
 class RecurringPaymentCreate(BaseModel):
@@ -32,7 +33,7 @@ class RecurringPaymentRead(BaseModel):
 
     id: int
     receiver_email: str
-    amount: str
+    amount: Decimal
     category: str
     note: Optional[str]
     frequency: str

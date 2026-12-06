@@ -22,6 +22,7 @@ from backend.analytics_routes import router as analytics_router
 from backend.pdf_routes import router as pdf_router
 from backend.scheduled_routes import router as scheduled_router
 from backend.scheduler_engine import start_scheduler
+from backend.recurring_routes import router as recurring_router
 
 app = FastAPI()
 
@@ -63,6 +64,7 @@ app.include_router(profile_router)
 app.include_router(analytics_router)
 app.include_router(pdf_router)
 app.include_router(bank_router)
+app.include_router(recurring_router)
 
 WS_AUTH_TIMEOUT_SECONDS = 5
 

@@ -2,7 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Column, DateTime, ForeignKeyConstraint, Integer, Numeric, String,
-    UniqueConstraint,
+    UniqueConstraint, Index,
 )
 
 from backend.database import Base
@@ -14,6 +14,8 @@ class Transaction(Base):
         UniqueConstraint(
             "sender_email", "idempotency_key", name="uq_transaction_sender_idempotency"
         ),
+        Index("ix_transactions_sender_history", "sender_account_no", "created_at", "id"),
+        Index("ix_transactions_receiver_history", "receiver_account_no", "created_at", "id"),
     )
 
     id = Column(Integer, primary_key=True)

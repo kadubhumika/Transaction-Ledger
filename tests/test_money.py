@@ -150,7 +150,7 @@ def test_transfer_with_cents_end_to_end_and_json_stays_a_number():
     profile = client.get("/profile/a@x.com", headers=auth("a@x.com")).json()
     assert profile["balance"] == 989.5 and isinstance(profile["balance"], (int, float))
     history = client.get("/history/a@x.com", headers=auth("a@x.com")).json()
-    assert history[0]["amount"] == 10.5
+    assert history["items"][0]["amount"] == 10.5
 
 
 def test_add_balance_accepts_cents_and_enforces_the_cap():

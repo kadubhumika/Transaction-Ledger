@@ -12,6 +12,10 @@ from backend.database import Base
 import backend.models                # noqa: F401
 import backend.bank_account_models   # noqa: F401
 import backend.transaction_models    # noqa: F401
+import backend.transfer_models       # noqa: F401
+import backend.ledger_models
+import backend.beneficiary_models
+import backend.recurring_models  # noqa: F401
 
 config = context.config
 

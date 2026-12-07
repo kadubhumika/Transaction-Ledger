@@ -1,5 +1,6 @@
 """Phase 5: money is exact (Decimal / NUMERIC(18,2)), validated, and never a float."""
 import json
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -51,7 +52,7 @@ def transfer(sender, receiver, amount):
 
 
 def send(sender, receiver, amount):
-    return client.post("/send-money", headers=auth(sender), json={
+    return client.post("/send-money", headers={**auth(sender), "Idempotency-Key": str(uuid.uuid4())}, json={
         "receiver_email": receiver, "amount": amount, "category": "food", "note": "n"})
 
 
@@ -149,7 +150,7 @@ def test_transfer_with_cents_end_to_end_and_json_stays_a_number():
     profile = client.get("/profile/a@x.com", headers=auth("a@x.com")).json()
     assert profile["balance"] == 989.5 and isinstance(profile["balance"], (int, float))
     history = client.get("/history/a@x.com", headers=auth("a@x.com")).json()
-    assert history[0]["amount"] == 10.5
+    assert history["items"][0]["amount"] == 10.5
 
 
 def test_add_balance_accepts_cents_and_enforces_the_cap():

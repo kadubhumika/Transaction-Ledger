@@ -2034,47 +2034,130 @@ await loadAllUsers()
 }
 
 async function confirmSendMoney(){
-  try {
-    const amount = document.getElementById("send_amount").value;
-    const senderEmail = localStorage.getItem("email");
-    const scheduledDate = document.getElementById("schedule_date").value;
-    const scheduledTime = document.getElementById("schedule_time").value;
+  const amountInput = document.getElementById("send_amount").value.trim();
+  const senderEmail = localStorage.getItem("email");
+  const scheduledDate = document.getElementById("schedule_date").value;
+  const scheduledTime = document.getElementById("schedule_time").value;
 
-    if(senderEmail === selectedReceiver){
-      alert("Cannot send money to yourself");
+  if (!senderEmail) {
+    alert("Please log in again before making a transfer.");
+    return;
+  }
+
+  if (!selectedReceiver) {
+    alert("Please select a receiver.");
+    return;
+  }
+
+  if (senderEmail === selectedReceiver) {
+    alert("Cannot send money to yourself.");
+    return;
+  }
+
+  if (!amountInput || !Number.isFinite(Number(amountInput)) || Number(amountInput) <= 0) {
+    alert("Please enter a valid transfer amount.");
+    return;
+  }
+
+  if (Boolean(scheduledDate) !== Boolean(scheduledTime)) {
+    alert("Please select both a scheduled date and time, or leave both empty.");
+    return;
+  }
+
+  const isScheduled = Boolean(scheduledDate && scheduledTime);
+
+  const endpoint = isScheduled
+    ? `${BASE_URL}/schedule-payment`
+    : `${BASE_URL}/send-money`;
+
+  const bodyData = {
+    sender_email: senderEmail,
+    receiver_email: selectedReceiver,
+    amount: Number(amountInput),
+    category: document.getElementById("send_category").value,
+    note: document.getElementById("send_note").value
+  };
+
+  if (isScheduled) {
+    bodyData.scheduled_date = scheduledDate;
+    bodyData.scheduled_time = scheduledTime;
+  }
+
+  const requestBody = JSON.stringify(bodyData);
+  const requestHeaders = {
+    "Content-Type": "application/json"
+  };
+
+  const pendingKeyStorage = `pendingTransfer:${senderEmail}`;
+
+  if (!isScheduled) {
+    const fingerprint = requestBody;
+    let pending = null;
+
+    try {
+      pending = JSON.parse(
+        localStorage.getItem(pendingKeyStorage) || "null"
+      );
+    } catch (_) {
+      localStorage.removeItem(pendingKeyStorage);
+    }
+
+    if (
+      !pending ||
+      pending.fingerprint !== fingerprint ||
+      !pending.key
+    ) {
+      const key =
+        (window.crypto && typeof window.crypto.randomUUID === "function")
+          ? window.crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+
+      pending = {
+        fingerprint,
+        key
+      };
+
+      localStorage.setItem(
+        pendingKeyStorage,
+        JSON.stringify(pending)
+      );
+    }
+
+    requestHeaders["Idempotency-Key"] = pending.key;
+  }
+
+  try {
+    const response = await authFetch(endpoint, {
+      method: "POST",
+      headers: requestHeaders,
+      body: requestBody
+    });
+
+    let result;
+
+    try {
+      result = await response.json();
+    } catch (_) {
+      result = {};
+    }
+
+    if (!response.ok) {
+      alert(
+        result.message ||
+        apiError(result) ||
+        `Request failed (${response.status}).`
+      );
       return;
     }
 
-    let endpoint =`${BASE_URL}/send-money`;
-    let bodyData = {
-      sender_email: senderEmail,
-      receiver_email: selectedReceiver,
-      amount: Number(amount),
-      category: document.getElementById("send_category").value,
-      note: document.getElementById("send_note").value
-    };
-
-    // If dates are provided, modify payload fields to exactly match backend models
-    if(scheduledDate && scheduledTime){
-      endpoint = `${BASE_URL}/schedule-payment`;
-      bodyData.scheduled_date = scheduledDate;
-      bodyData.scheduled_time = scheduledTime;
+    if (!isScheduled) {
+      localStorage.removeItem(pendingKeyStorage);
     }
 
-    const response = await authFetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(bodyData)
-    });
-
-    const result = await response.json();
-
-    // Fallback gracefully if backend uses result.message, result.detail, or result.error
-    alert(result.message || apiError(result) || "Action Processed");
+    alert(result.message || "Request processed successfully.");
 
     closeModal();
 
-    // Clear Form Fields Completely
     document.getElementById("send_amount").value = "";
     document.getElementById("send_category").value = "";
     document.getElementById("send_note").value = "";
@@ -2082,7 +2165,6 @@ async function confirmSendMoney(){
     document.getElementById("schedule_time").value = "";
     document.getElementById("search_input").value = "";
 
-    // Force application interface update
     if (typeof refreshAll === "function") {
       await refreshAll();
     } else {
@@ -2093,8 +2175,12 @@ async function confirmSendMoney(){
       await loadAccounts();
     }
 
-  } catch(error) {
-    alert("Transaction failed to process connecting to the server.");
+  } catch (error) {
+    console.error("Transfer request failed:", error);
+
+    alert(
+      "Could not confirm the result. Your request key has been kept; retry the same transfer safely."
+    );
   }
 }
 

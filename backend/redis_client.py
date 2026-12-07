@@ -48,6 +48,29 @@ local ttl = redis.call('TTL', KEYS[1])
 return {count, ttl}
 """
 
+_LOGIN_FAILURE_CHECK_SCRIPT = """
+local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+
+if count >= tonumber(ARGV[1]) then
+    local ttl = redis.call('TTL', KEYS[1])
+    return {0, ttl}
+end
+
+return {1, 0}
+"""
+
+_LOGIN_FAILURE_INCREMENT_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+
+if count == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+
+local ttl = redis.call('TTL', KEYS[1])
+return {count, ttl}
+"""
+
+
 
 def _email_key_part(email: str) -> str:
     normalized = (email or "").strip().lower()
@@ -129,6 +152,62 @@ def hit_rate_limit(
     return count <= limit, ttl
 
 
+
+
+def login_failure_key(email: str, client_ip: str) -> str:
+    """Build an opaque key for one normalized email + IP combination."""
+    normalized_email = (email or "").strip().lower()
+    identity = f"{normalized_email}\0{client_ip or 'unknown'}"
+
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return f"auth:login-fail:{digest}"
+
+
+def check_login_failures(
+    email: str,
+    client_ip: str,
+    *,
+    limit: int,
+) -> tuple[bool, int]:
+    """Check whether this email/IP combination is currently blocked."""
+    key = login_failure_key(email, client_ip)
+
+    allowed, ttl = redis_client.eval(
+        _LOGIN_FAILURE_CHECK_SCRIPT,
+        1,
+        key,
+        limit,
+    )
+
+    return bool(int(allowed)), max(int(ttl), 1) if not int(allowed) else 0
+
+
+def record_login_failure(
+    email: str,
+    client_ip: str,
+    *,
+    window_seconds: int,
+) -> tuple[int, int]:
+    """Atomically record a failed login and return (count, retry_after)."""
+    key = login_failure_key(email, client_ip)
+
+    count, ttl = redis_client.eval(
+        _LOGIN_FAILURE_INCREMENT_SCRIPT,
+        1,
+        key,
+        window_seconds,
+    )
+
+    return int(count), max(int(ttl), 1)
+
+
+def clear_login_failures(email: str, client_ip: str) -> None:
+    """Clear failed attempts after successful password verification."""
+    redis_client.delete(login_failure_key(email, client_ip))
+
+
+
+
 __all__ = [
     "redis_client",
     "RedisError",
@@ -137,4 +216,8 @@ __all__ = [
     "consume_otp",
     "hit_rate_limit",
     "otp_storage_keys",
+    "login_failure_key",
+    "check_login_failures",
+    "record_login_failure",
+    "clear_login_failures",
 ]

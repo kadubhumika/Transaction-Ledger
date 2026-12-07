@@ -1,5 +1,4 @@
-"""Phase 5: Alembic migrations, including upgrading a LEGACY database that already
-holds data (this is exactly the situation of your real database)."""
+
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -111,7 +110,7 @@ def test_balance_check_constraint_is_added_and_enforced(legacy_db):
 
 def test_upgrade_records_the_version_and_running_it_twice_is_harmless(legacy_db):
     upgrade_legacy()
-    assert current_revision() == expected_revision() == "0002"
+    assert current_revision() == expected_revision() == "0007"
     upgrade_legacy()                                             # no error, no change
     assert str(sql("SELECT balance FROM bank_accounts WHERE user_email='b@x.com'")[0][0]) == "9450.00"
 
@@ -130,8 +129,16 @@ def test_fresh_database_gets_every_table_from_the_migrations():
     build_schema()
     tables = {r[0] for r in sql("SELECT table_name FROM information_schema.tables "
                                 "WHERE table_schema='public'")}
-    assert {"users", "bank_accounts", "transactions", "scheduled_payments",
-            "alembic_version"} <= tables
+    assert {
+               "users",
+               "bank_accounts",
+               "transactions",
+               "scheduled_payments",
+               "transfer_holds",
+               "beneficiaries",
+               "transaction_pins",
+               "alembic_version",
+           } <= tables
     assert current_revision() == expected_revision()
 
 

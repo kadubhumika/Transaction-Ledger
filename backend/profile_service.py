@@ -43,36 +43,70 @@ class ProfileService:
 
         return {"message": "Profile updated successfully"}
 
-    def add_balance(self, email, amount, db: Session):
 
-        account = db.query(BankAccount).filter(
-            BankAccount.user_email == email,
-            BankAccount.is_active == True
-        ).first()
+    def add_balance(self, email, amount, db: Session):
+        from decimal import Decimal
+        from uuid import uuid4
+        from sqlalchemy import select, update
+        from backend.ledger_service import post_deposit
+
+        amount = Decimal(str(amount))
+        if (
+            not amount.is_finite()
+            or amount <= 0
+            or amount != amount.quantize(Decimal("0.01"))
+        ):
+            return {"error": "Amount must be positive with at most 2 decimal places"}
+
+        # Read account without locking it.
+        account = db.execute(
+            select(BankAccount).where(
+                BankAccount.user_email == email,
+                BankAccount.is_active.is_(True),
+            )
+        ).scalar_one_or_none()
 
         if not account:
             return {"error": "Active account not found"}
 
-        # Atomic increment INSIDE the database. The old `account.balance += amount`
-        # computed the new value in Python from a possibly stale read, so a transfer
-        # that committed in between was silently overwritten (a lost update).
-        new_balance = db.execute(
-            update(BankAccount)
-            .where(BankAccount.id == account.id)
-            .values(balance=BankAccount.balance + amount)
-            .returning(BankAccount.balance)
-        ).scalar_one()
+        try:
+            # Atomic increment: applies to the latest committed balance.
+            new_balance = db.execute(
+                update(BankAccount)
+                .where(BankAccount.id == account.id)
+                .values(balance=BankAccount.balance + amount)
+                .returning(BankAccount.balance)
+                .execution_options(synchronize_session=False)
+            ).scalar_one()
 
-        db.commit()
+            # Keep the ORM object synchronized.
+            account.balance = new_balance
+            db.flush()
+
+            # Deposit and ledger posting commit together.
+            post_deposit(
+                db,
+                reference=str(uuid4()),
+                account=account,
+                amount=amount,
+            )
+
+            db.commit()
+
+        except Exception:
+            db.rollback()
+            raise
 
         for key in redis_client.scan_iter("search:*"):
             redis_client.delete(key)
 
-        # 🚀 ADD THIS LINE RIGHT HERE TO EVICT CACHE:
         from backend.redis_cache import RedisCache
-        RedisCache().delete_cache(f"profile:{email}")
+        cache = RedisCache()
+        cache.delete_cache(f"profile:{email}")
+        cache.save_balance(email, new_balance)
 
         return {
             "message": "Balance added successfully",
-            "updated_balance": new_balance
+            "updated_balance": new_balance,
         }
+

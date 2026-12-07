@@ -12,13 +12,24 @@ log = logging.getLogger("ledger.scheduler")
 
 scheduler = AsyncIOScheduler()
 
+
+def run_ledger_reconciliation():
+    """Hourly audit of journal balance, bank balances and Redis cache."""
+    from backend.reconciliation_service import reconcile
+    db = SessionLocal()
+    try:
+        return reconcile(db, check_cache=True)
+    except Exception:
+        log.exception("ledger reconciliation job failed")
+        return {"ok": False, "error": "reconciliation_failed"}
+    finally:
+        db.close()
+
 BATCH_SIZE = 100
 
 
 def _run_one(payment_id: int) -> str:
-    """Process ONE due payment in ONE transaction:
-    lock the payment row -> move the money -> mark it completed -> commit.
-    Returns "completed" | "failed" | "skipped" | "error"."""
+
 
     db = SessionLocal()
 
@@ -50,6 +61,7 @@ def _run_one(payment_id: int) -> str:
                 category=payment.category,
                 note=payment.note,
                 check_fraud=False,
+                idempotency_key=f"scheduled-payment:{payment.id}",
             )
 
             # money moved + status change commit TOGETHER
@@ -91,10 +103,7 @@ def execute_scheduled_payments() -> dict:
     db = SessionLocal()
 
     try:
-        # scheduled_time is stored as naive UTC (see scheduled_service), so it
-        # must be compared with UTC. The old code used datetime.now(), i.e. the
-        # SERVER'S LOCAL time: on an IST machine every payment due within the next
-        # 5.5 hours ran immediately. (Render runs in UTC, so it only showed locally.)
+
         due_ids = db.execute(
             select(ScheduledPayment.id)
             .where(
@@ -118,12 +127,34 @@ def execute_scheduled_payments() -> dict:
 
 
 async def start_scheduler():
+    if scheduler.running:
+        return
+
     scheduler.add_job(
         execute_scheduled_payments,
         "interval",
         seconds=10,
-        max_instances=1,   # never overlap with a still-running tick
-        coalesce=True
+        id="scheduled_payments",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
     )
+
+    scheduler.add_job(
+        run_ledger_reconciliation,
+        "interval",
+        hours=1,
+        id="ledger_reconciliation",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+
     scheduler.start()
-    print("🔥 Scheduler started!")
+    log.info("Scheduler started")
+
+
+def stop_scheduler():
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+        log.info("Scheduler stopped")

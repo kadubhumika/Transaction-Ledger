@@ -1,17 +1,8 @@
-"""ALL configuration lives here. Nothing else in the app reads os.environ.
 
-Values come from (highest priority first):
-    1. real environment variables   <- Render / Docker / CI set these
-    2. the .env file                <- local development only, never committed
-    3. the defaults below
-
-The app refuses to start, with a readable message, if a required value is
-missing or invalid, instead of failing later with a confusing error (or worse,
-running with an insecure default).
-"""
 import os
 from functools import lru_cache
 from pathlib import Path
+from decimal import Decimal
 
 from pydantic import AliasChoices, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -56,13 +47,21 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60, gt=0, le=1440)
     BCRYPT_ROUNDS: int = Field(default=12, ge=4, le=16)
 
-    CORS_ORIGINS: str = DEFAULT_CORS_ORIGINS                 # comma-separated
+    CORS_ORIGINS: str = DEFAULT_CORS_ORIGINS
+    LOG_LEVEL: str = Field(
+        default="INFO",
+        pattern="^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$",
+    )
+    # comma-separated
 
     DB_POOL_SIZE: int = Field(default=20, ge=1)
     DB_MAX_OVERFLOW: int = Field(default=30, ge=0)
 
     FRAUD_ENABLED: bool = True
     FRAUD_VELOCITY_LIMIT: int = Field(default=3, ge=0)
+
+    # Maximum successful outgoing transfers per account in one UTC calendar day.
+    DAILY_TRANSFER_LIMIT: Decimal = Field(default=Decimal("100000.00"), gt=0)
 
     # ---- derived --------------------------------------------------------
     @property

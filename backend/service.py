@@ -25,6 +25,9 @@ from backend.redis_client import (
     delete_otp,
     hit_rate_limit,
     store_otp,
+    check_login_failures,
+    record_login_failure,
+    clear_login_failures,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,6 +36,8 @@ OTP_TTL_SECONDS = 300
 OTP_MAX_ATTEMPTS = 5
 OTP_ISSUE_LIMIT = 3
 OTP_ISSUE_WINDOW_SECONDS = 15 * 60
+LOGIN_FAILURE_LIMIT = 10
+LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60
 
 validator = SignupValidator()
 
@@ -80,32 +85,91 @@ class AuthService:
             logger.exception("Signup database operation failed")
             raise HTTPException(status_code=409, detail="Unable to create account")
 
-    def login(self, data, db: Session):
+    def login(self, data, db: Session, client_ip: str = "unknown"):
+        normalized_email = _normal_email(data.email)
+
+        # Check the failed-login limit before performing password verification.
+        try:
+            allowed, retry_after = check_login_failures(
+                normalized_email,
+                client_ip,
+                limit=LOGIN_FAILURE_LIMIT,
+            )
+        except RedisError:
+            logger.exception("Redis unavailable while checking login failures")
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication service temporarily unavailable",
+            ) from None
+
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed login attempts. Please try again later.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
         user = (
             db.query(User)
-            .filter(User.email.ilike(_normal_email(data.email)))
+            .filter(User.email.ilike(normalized_email))
             .first()
         )
 
-        # Keep the same password-check path for unknown and known email addresses.
+        # Keep the same password-check path for unknown and known emails.
         password_ok = verify_password(
             data.password,
             user.password if user else DUMMY_HASH,
         )
+
         if not user or not password_ok:
-            raise HTTPException(status_code=401, detail="Invalid email or password")
+            try:
+                count, retry_after = record_login_failure(
+                    normalized_email,
+                    client_ip,
+                    window_seconds=LOGIN_FAILURE_WINDOW_SECONDS,
+                )
+            except RedisError:
+                logger.exception("Redis unavailable while recording failed login")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Authentication service temporarily unavailable",
+                ) from None
+
+            if count >= LOGIN_FAILURE_LIMIT:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed login attempts. Please try again later.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid email or password",
+            )
+
+        # A correct password clears this email/IP combination's failed attempts.
+        try:
+            clear_login_failures(normalized_email, client_ip)
+        except RedisError:
+            logger.exception("Redis unavailable while clearing login failures")
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication service temporarily unavailable",
+            ) from None
 
         if needs_rehash(user.password):
             user.password = hash_password(data.password)
             db.commit()
 
+        # Existing OTP issuance protection remains unchanged.
         try:
             allowed, retry_after = hit_rate_limit(
                 "otp-issue-email",
-                _normal_email(user.email),
+                normalized_email,
                 limit=OTP_ISSUE_LIMIT,
                 window_seconds=OTP_ISSUE_WINDOW_SECONDS,
             )
+
             if not allowed:
                 raise HTTPException(
                     status_code=429,
@@ -114,11 +178,13 @@ class AuthService:
                 )
 
             otp = generate_otp()
+
             store_otp(
                 user.email,
                 _otp_digest(user.email, otp),
                 ttl_seconds=OTP_TTL_SECONDS,
             )
+
         except HTTPException:
             raise
         except RedisError:
@@ -139,6 +205,7 @@ class AuthService:
                 delete_otp(user.email)
             except RedisError:
                 logger.exception("Could not clear OTP after email delivery failure")
+
             raise HTTPException(
                 status_code=503,
                 detail="Unable to send verification code. Please try again later.",

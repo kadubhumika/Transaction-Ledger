@@ -47,7 +47,12 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60, gt=0, le=1440)
     BCRYPT_ROUNDS: int = Field(default=12, ge=4, le=16)
 
-    CORS_ORIGINS: str = DEFAULT_CORS_ORIGINS                 # comma-separated
+    CORS_ORIGINS: str = DEFAULT_CORS_ORIGINS
+    LOG_LEVEL: str = Field(
+        default="INFO",
+        pattern="^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$",
+    )
+    # comma-separated
 
     DB_POOL_SIZE: int = Field(default=20, ge=1)
     DB_MAX_OVERFLOW: int = Field(default=30, ge=0)

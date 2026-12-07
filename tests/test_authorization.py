@@ -18,7 +18,12 @@ from backend.database import Base, SessionLocal, engine
 from backend.redis_client import redis_client
 from main import app
 from tests.db_helpers import build_schema
+import time
 
+from backend.websocket_pubsub import (
+    WEBSOCKET_NOTIFICATION_CHANNEL,
+    publish_notification,
+)
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -411,17 +416,46 @@ def test_old_unauthenticated_ws_route_is_gone(client):
             pass
 
 
-def test_you_only_get_your_own_notifications(client, monkeypatch):
-    a = register(client, monkeypatch, "alice", funds=1000)
-    b = register(client, monkeypatch, "bob")
-    c = register(client, monkeypatch, "carol")
-    with client.websocket_connect("/ws") as wb:
-        ws_auth(wb, b.token); assert json.loads(wb.receive_text())["type"] == "auth_ok"
-        assert send(client, a, b, 25).json()["message"] == "Transaction successful"
-        assert "25 received from alice@example.com" in wb.receive_text()
-    # carol was never told anything (she is not connected, and cannot connect as bob)
-    with client.websocket_connect("/ws") as wc:
-        ws_auth(wc, c.token); assert json.loads(wc.receive_text())["type"] == "auth_ok"
+def test_you_only_get_your_own_notifications(monkeypatch):
+    import time
+
+    from backend.redis_client import redis_client
+    from backend.websocket_pubsub import WEBSOCKET_NOTIFICATION_CHANNEL
+
+    with TestClient(app) as live_client:
+        a = register(live_client, monkeypatch, "alice", funds=1000)
+        b = register(live_client, monkeypatch, "bob")
+        c = register(live_client, monkeypatch, "carol")
+
+        # Wait until this worker subscribes to Redis.
+        deadline = time.monotonic() + 5
+
+        while time.monotonic() < deadline:
+            subscribers = dict(
+                redis_client.pubsub_numsub(
+                    WEBSOCKET_NOTIFICATION_CHANNEL
+                )
+            )
+
+            if subscribers.get(WEBSOCKET_NOTIFICATION_CHANNEL, 0) > 0:
+                break
+
+            time.sleep(0.05)
+        else:
+            pytest.fail("Redis WebSocket subscriber did not start")
+
+        with live_client.websocket_connect("/ws") as wb:
+            ws_auth(wb, b.token)
+            assert json.loads(wb.receive_text())["type"] == "auth_ok"
+
+            response = send(live_client, a, b, 25)
+            assert response.json()["message"] == "Transaction successful"
+
+            assert "25 received from alice@example.com" in wb.receive_text()
+
+        with live_client.websocket_connect("/ws") as wc:
+            ws_auth(wc, c.token)
+            assert json.loads(wc.receive_text())["type"] == "auth_ok"
 
 
 # ================================================================== CORS
@@ -436,3 +470,44 @@ def test_cors_only_allows_the_real_frontend(client):
     r = client.options("/send-money", headers={
         "Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert "access-control-allow-origin" not in r.headers
+
+def test_redis_pubsub_delivers_to_multiple_websocket_connections(
+    monkeypatch,
+):
+    with TestClient(app) as live_client:
+        user = register(live_client, monkeypatch, "multi")
+
+        with (
+            live_client.websocket_connect("/ws") as ws1,
+            live_client.websocket_connect("/ws") as ws2,
+        ):
+            ws_auth(ws1, user.token)
+            assert json.loads(ws1.receive_text())["type"] == "auth_ok"
+
+            ws_auth(ws2, user.token)
+            assert json.loads(ws2.receive_text())["type"] == "auth_ok"
+
+            # Wait until this app worker subscribes to Redis.
+            deadline = time.monotonic() + 5
+
+            while time.monotonic() < deadline:
+                subscribers = dict(
+                    redis_client.pubsub_numsub(
+                        WEBSOCKET_NOTIFICATION_CHANNEL
+                    )
+                )
+                if subscribers.get(
+                    WEBSOCKET_NOTIFICATION_CHANNEL, 0
+                ) > 0:
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("WebSocket Redis subscriber did not start")
+
+            publish_notification(
+                user.email,
+                "Pub/Sub notification test",
+            )
+
+            assert ws1.receive_text() == "Pub/Sub notification test"
+            assert ws2.receive_text() == "Pub/Sub notification test"

@@ -127,13 +127,34 @@ def execute_scheduled_payments() -> dict:
 
 
 async def start_scheduler():
+    if scheduler.running:
+        return
+
     scheduler.add_job(
         execute_scheduled_payments,
         "interval",
         seconds=10,
-        max_instances=1,   # never overlap with a still-running tick
-        coalesce=True
+        id="scheduled_payments",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
     )
-    scheduler.add_job(run_ledger_reconciliation, "interval", hours=1, max_instances=1, coalesce=True)
+
+    scheduler.add_job(
+        run_ledger_reconciliation,
+        "interval",
+        hours=1,
+        id="ledger_reconciliation",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+
     scheduler.start()
-    print("🔥 Scheduler started!")
+    log.info("Scheduler started")
+
+
+def stop_scheduler():
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+        log.info("Scheduler stopped")

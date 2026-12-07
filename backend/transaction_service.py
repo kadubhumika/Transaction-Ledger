@@ -10,9 +10,13 @@ from backend.bank_account_models import BankAccount
 from backend.transaction_models import Transaction
 from backend.transaction_history_schemas import TransactionHistoryFilters
 from backend.transfer_core import TransferError, execute_transfer
-from backend.websocket_manager import manager
+
 from backend.redis_cache import RedisCache
+import json
+
 from backend.redis_client import redis_client
+from backend.websocket_pubsub import publish_notification
+from backend.websocket_pubsub import publish_notification
 
 cache = RedisCache()
 
@@ -28,6 +32,13 @@ def invalidate_search_cache():
 
 
 class TransactionService:
+
+    async def _publish_notification(self, email: str, message: str):
+        await run_in_threadpool(
+            publish_notification,
+            email,
+            message,
+        )
 
     async def send_money(self, data, db: Session, idempotency_key: str):
 
@@ -76,24 +87,27 @@ class TransactionService:
             cache.save_balance(result["receiver_email"], result["receiver_balance"])
 
             if result["risk_score"] >= 40:
-                await manager.send_personal_message(
+                await self._publish_notification(
                     result["sender_email"],
-                    f" Warning: risk score {result['risk_score']}"
+                    f"Warning: risk score {result['risk_score']}"
                 )
 
-            await manager.send_personal_message(
+            await self._publish_notification(
                 result["sender_email"],
                 f"₹{data.amount} sent to {result['receiver_email']}"
             )
-            await manager.send_personal_message(
+
+            await self._publish_notification(
                 result["sender_email"],
                 f"Balance: {result['sender_balance']}"
             )
-            await manager.send_personal_message(
+
+            await self._publish_notification(
                 result["receiver_email"],
                 f"₹{data.amount} received from {result['sender_email']}"
             )
-            await manager.send_personal_message(
+
+            await self._publish_notification(
                 result["receiver_email"],
                 f"Balance: {result['receiver_balance']}"
             )
@@ -110,9 +124,9 @@ class TransactionService:
 
     async def _notify(self, email, message):
         try:
-            await manager.send_personal_message(email, message)
+            await self._publish_notification(email, message)
         except Exception:
-            log.exception("notification failed")
+            log.exception("notification publishing failed for %s", email)
 
     def _build_history_query(self, email: str, db: Session, filters: TransactionHistoryFilters):
         """Build one ownership-scoped query shared by JSON history and CSV export."""

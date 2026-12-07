@@ -56,7 +56,8 @@ def login(
     db: Session = Depends(get_db),
 ):
     _enforce_ip_limit(request, "login-ip", LOGIN_IP_LIMIT)
-    return service.login(data, db)
+    client_ip = request.client.host if request.client else "unknown"
+    return service.login(data, db, client_ip=client_ip)
 
 
 @auth_router.post("/verify-otp")

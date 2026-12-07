@@ -9,12 +9,35 @@ from backend.bank_account_models import BankAccount
 from backend.models import User
 from backend.service import AuthService
 from backend import service as service_module
+from redis.exceptions import RedisError
 
 
 @pytest.fixture(autouse=True)
 def fast_bcrypt(monkeypatch):
 
     monkeypatch.setattr(core, "BCRYPT_ROUNDS", 4)
+
+@pytest.fixture(autouse=True)
+def fake_login_failure_store(monkeypatch):
+    failures = {}
+
+    def check(email, ip, *, limit):
+        count = failures.get((email, ip), 0)
+        return count < limit, 0 if count < limit else 900
+
+    def record(email, ip, *, window_seconds):
+        key = (email, ip)
+        failures[key] = failures.get(key, 0) + 1
+        return failures[key], window_seconds
+
+    def clear(email, ip):
+        failures.pop((email, ip), None)
+
+    monkeypatch.setattr(service_module, "check_login_failures", check)
+    monkeypatch.setattr(service_module, "record_login_failure", record)
+    monkeypatch.setattr(service_module, "clear_login_failures", clear)
+
+    return failures
 
 
 @pytest.fixture
@@ -187,3 +210,95 @@ def test_failed_legacy_login_does_not_change_the_stored_value(db, sent):
     with pytest.raises(HTTPException):
         auth.login(Login("old@example.com", "Wr0ngPassword"), db)
     assert db.query(User).one().password == "hashed_Str0ngPass"
+
+def test_failed_login_attempts_are_limited(db, sent):
+    auth.signup(Signup(), db)
+
+    ip = "192.0.2.10"
+
+    for _ in range(9):
+        with pytest.raises(HTTPException) as exc:
+            auth.login(
+                Login("asha@example.com", "WrongPassword"),
+                db,
+                client_ip=ip,
+            )
+        assert exc.value.status_code == 401
+
+    with pytest.raises(HTTPException) as exc:
+        auth.login(
+            Login("asha@example.com", "WrongPassword"),
+            db,
+            client_ip=ip,
+        )
+
+    assert exc.value.status_code == 429
+    assert "Retry-After" in exc.value.headers
+    assert sent["emails"] == []
+
+
+def test_successful_login_resets_failed_attempts(
+    db, sent, fake_login_failure_store
+):
+    auth.signup(Signup(), db)
+    ip = "192.0.2.20"
+
+    for _ in range(3):
+        with pytest.raises(HTTPException):
+            auth.login(
+                Login("asha@example.com", "WrongPassword"),
+                db,
+                client_ip=ip,
+            )
+
+    assert fake_login_failure_store[
+        ("asha@example.com", ip)
+    ] == 3
+
+    result = auth.login(
+        Login("asha@example.com", "Str0ngPass"),
+        db,
+        client_ip=ip,
+    )
+
+    assert result == {"message": "OTP sent"}
+    assert ("asha@example.com", ip) not in fake_login_failure_store
+
+
+def test_unknown_email_is_also_counted_for_login_failures(
+    db, fake_login_failure_store
+):
+    ip = "192.0.2.30"
+
+    for _ in range(10):
+        with pytest.raises(HTTPException) as exc:
+            auth.login(
+                Login("ghost@example.com", "WrongPassword"),
+                db,
+                client_ip=ip,
+            )
+
+    assert exc.value.status_code == 429
+    assert fake_login_failure_store[
+        ("ghost@example.com", ip)
+    ] == 10
+
+
+def test_login_fails_closed_when_redis_is_unavailable(db, monkeypatch):
+    def redis_unavailable(*args, **kwargs):
+        raise RedisError("Redis unavailable")
+
+    monkeypatch.setattr(
+        service_module,
+        "check_login_failures",
+        redis_unavailable,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        auth.login(
+            Login("ghost@example.com", "WrongPassword"),
+            db,
+            client_ip="192.0.2.40",
+        )
+
+    assert exc.value.status_code == 503

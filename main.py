@@ -26,6 +26,10 @@ from backend.scheduler_engine import start_scheduler
 from backend.recurring_routes import router as recurring_router
 from backend.beneficiary_routes import router as beneficiary_router
 from backend.scheduler_engine import start_scheduler, stop_scheduler
+import logging
+from backend.logging_config import configure_logging
+
+configure_logging(settings.LOG_LEVEL)
 
 log = logging.getLogger("ledger.websocket")
 

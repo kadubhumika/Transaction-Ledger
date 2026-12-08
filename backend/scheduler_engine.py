@@ -28,6 +28,17 @@ def run_ledger_reconciliation():
 BATCH_SIZE = 100
 
 
+def _notify_scheduled(payment, sender_msg, receiver_msg):
+    """Tell the users (and refresh their screens) after a scheduled payment runs."""
+    try:
+        from backend.websocket_pubsub import publish_notification
+        publish_notification(payment.sender_email, sender_msg)
+        if receiver_msg:
+            publish_notification(payment.receiver_email, receiver_msg)
+    except Exception:
+        log.exception("scheduled payment notification failed")
+
+
 def _run_one(payment_id: int) -> str:
 
 
@@ -68,6 +79,8 @@ def _run_one(payment_id: int) -> str:
             payment.status = "completed"
             db.commit()
             print(f" Payment {payment_id} completed")
+            _notify_scheduled(payment, f"Scheduled payment of ₹{payment.amount} to {payment.receiver_email} was sent",
+                              f"₹{payment.amount} received from {payment.sender_email} (scheduled payment)")
             return "completed"
 
         except TransferError as e:
@@ -84,6 +97,7 @@ def _run_one(payment_id: int) -> str:
                 .values(status="failed")
             )
             db.commit()
+            _notify_scheduled(payment, f"Scheduled payment to {payment.receiver_email} failed: {reason}", None)
             return "failed"
 
     except Exception:

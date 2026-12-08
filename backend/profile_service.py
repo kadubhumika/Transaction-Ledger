@@ -105,8 +105,14 @@ class ProfileService:
         cache.delete_cache(f"profile:{email}")
         cache.save_balance(email, new_balance)
 
+        try:
+            from backend.websocket_pubsub import publish_notification
+            publish_notification(email, f"₹{amount} added to your account")
+            publish_notification(email, f"Balance: {new_balance}")
+        except Exception:
+            __import__("logging").getLogger("ledger.profile").exception("add-balance notification failed for %s", email)
+
         return {
             "message": "Balance added successfully",
             "updated_balance": new_balance,
         }
-

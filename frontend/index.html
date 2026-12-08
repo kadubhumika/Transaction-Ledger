@@ -1410,6 +1410,8 @@ loadDashboard(email)
 async function refreshAll(){
   const email = localStorage.getItem("email")
 
+  renderNotifications()
+
   await loadDashboard(email)
   await loadAnalytics()
   await loadTransactions()
@@ -1434,19 +1436,24 @@ async function addBalance(){
 
   closeAddBalanceModal()
 
-  // 🚀 FIX: Load the dashboard data, then hard-reload the UI components completely
-  await loadDashboard(email)
-  window.location.reload();
+  // Refresh the screen in place. A full page reload used to throw the user
+  // back to the login page whenever any loader failed.
+  try { await refreshAll() } catch(e) { console.log(e) }
 }
 
 async function loadTransactions(){
   const email = localStorage.getItem("email")
 
   const response = await authFetch(
-    `${BASE_URL}/history/${email}`
+    `${BASE_URL}/history/${email}?limit=100`
   )
 
-  const transactions = await response.json()
+  if(!response.ok) return
+
+  const data = await response.json()
+
+  // The API returns {items, page, limit, total, pages}
+  const transactions = Array.isArray(data) ? data : (data.items || [])
 
   let html = ""
   let categoryHtml = ""
@@ -1466,9 +1473,9 @@ async function loadTransactions(){
 
     categoryHtml += `
       <div class="txn-card">
-        <h3>${txn.category}</h3>
-        <p>₹${txn.amount}</p>
-        <p>${txn.note}</p>
+        <h3>${txn.category || "Uncategorised"}</h3>
+        <p>₹${txn.amount} · ${txn.sender_email === email ? "Sent" : "Received"}</p>
+        <p>${txn.note || ""}</p>
       </div>
     `
   })
@@ -1619,42 +1626,56 @@ async function downloadStatement(){
 
   URL.revokeObjectURL(url)
 }
+function resetSendForm(){
+  ["send_amount","send_category","send_note",
+   "schedule_date","schedule_time","search_input"].forEach(id => {
+    const el = document.getElementById(id)
+    if(el) el.value = ""
+  })
+  selectedReceiver = ""
+}
+
 async function schedulePayment(){
   const senderEmail = localStorage.getItem("email");
+
+  const receiver = selectedReceiver
+  const amount = document.getElementById("send_amount").value
+  const date = document.getElementById("schedule_date").value
+  const time = document.getElementById("schedule_time").value
 
   const response = await authFetch(`${BASE_URL}/schedule-payment`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       sender_email: senderEmail,
-      receiver_email: selectedReceiver,
-      amount: Number(document.getElementById("send_amount").value),
+      receiver_email: receiver,
+      amount: Number(amount),
       category: document.getElementById("send_category").value,
       note: document.getElementById("send_note").value,
-      scheduled_date: document.getElementById("schedule_date").value,
-      scheduled_time: document.getElementById("schedule_time").value
+      scheduled_date: date,
+      scheduled_time: time
     })
   });
 
   const result = await response.json();
-  alert(result.message || apiError(result) || "Payment Scheduled Successfully");
 
+  if(!response.ok){
+    alert(apiError(result) || "Could not schedule the payment");
+    return;
+  }
+
+  alert(
+    `Payment of ₹${amount} to ${receiver} is scheduled for ${date} ${time}. ` +
+    `It will be sent automatically. Do NOT press Confirm Transfer for it.`
+  );
+
+  // Clear the form so the same payment cannot be sent a second time by hand.
+  resetSendForm();
   closeModal();
 
-  // Safeguard state refresh sequences
-  if (typeof refreshAll === "function") {
-    await refreshAll();
-  } else {
-    await loadDashboard(senderEmail);
-    await loadAnalytics();
-    await loadTransactions();
-    await loadAccounts();
-    await loadAllUsers();
-  }
+  addNotification(`Scheduled payment of ₹${amount} to ${receiver} for ${date} ${time}`);
 
-  if (typeof addNotification === "function") {
-    addNotification(`Scheduled payment of ₹${document.getElementById("send_amount").value} to ${selectedReceiver}`);
-  }
+  try { await refreshAll() } catch(e) { console.log(e) }
 }
 
 async function loadAnalytics(){
@@ -2186,24 +2207,69 @@ async function confirmSendMoney(){
 
 
 
+function escapeHtml(text){
+  return String(text).replace(/[&<>"']/g, c => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
+  ))
+}
+
+function notifKey(){
+  return "notifications:" + (localStorage.getItem("email") || "")
+}
+
+function savedNotifications(){
+  try {
+    const list = JSON.parse(localStorage.getItem(notifKey()) || "[]")
+    return Array.isArray(list) ? list : []
+  } catch(e) { return [] }
+}
+
+// Notifications are kept in localStorage per user, so they survive a page
+// reload, a logout and a new login (they used to live only in memory).
+function renderNotifications(){
+
+  const box = document.getElementById("notification_list")
+
+  if(!box) return
+
+  const list = savedNotifications()
+
+  if(list.length === 0){
+    box.innerHTML = "<p style='opacity:0.8'>No notifications yet.</p>"
+    return
+  }
+
+  box.innerHTML = list.map(n => `
+    <div class="notification-card">
+      ${escapeHtml(n.message)}
+      <div style="font-size:12px;opacity:0.7;margin-top:4px;">${escapeHtml(n.time)}</div>
+    </div>
+  `).join("")
+}
+
 function addNotification(message){
 
-  const box =
-  document.getElementById("notification_list")
+  const list = savedNotifications()
 
-  box.innerHTML += `
+  list.unshift({ message: String(message), time: new Date().toLocaleString() })
 
-  <div class="notification-card">
+  try {
+    localStorage.setItem(notifKey(), JSON.stringify(list.slice(0, 50)))
+  } catch(e) { console.log(e) }
 
-    ${message}
-
-  </div>
-  `
+  renderNotifications()
 }
 
 function toggleDarkMode(){
 
-  document.body.classList.toggle("dark-mode")
+  const isDark = document.body.classList.toggle("dark-mode")
+
+  localStorage.setItem("theme", isDark ? "dark" : "light")
+}
+
+// Apply the saved theme as soon as the page loads (also on the login page).
+if(localStorage.getItem("theme") === "dark"){
+  document.body.classList.add("dark-mode")
 }
 
 
@@ -2211,7 +2277,19 @@ function logoutUser(){
 
   if(socket) socket.close()
 
+  // Clear the session, but keep the theme and each user's notifications.
+  const keep = {}
+
+  for(let i = 0; i < localStorage.length; i++){
+    const key = localStorage.key(i)
+    if(key === "theme" || key.startsWith("notifications:")){
+      keep[key] = localStorage.getItem(key)
+    }
+  }
+
   localStorage.clear()
+
+  Object.keys(keep).forEach(key => localStorage.setItem(key, keep[key]))
 
   location.reload()
 }
@@ -2229,11 +2307,13 @@ window.addEventListener("load", async () => {
 
     if(!response.ok) return
 
+    // Show the dashboard first. If one of the data loaders fails, the user
+    // must stay logged in instead of being left on the login page.
+    showPage("dashboardPage")
+
     connectWebSocket()
 
-    await refreshAll()
-
-    showPage("dashboardPage")
+    try { await refreshAll() } catch(e) { console.log(e) }
 
   } catch(e) { console.log(e) }
 })

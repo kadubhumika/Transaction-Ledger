@@ -59,6 +59,17 @@ class AuthService:
         if not valid:
             raise HTTPException(status_code=400, detail=message)
 
+        if db.query(User).filter(User.email.ilike(_normal_email(data.email))).first():
+            raise HTTPException(
+                status_code=409,
+                detail="This email is already registered. Please log in instead.",
+            )
+        if db.query(BankAccount).filter(BankAccount.account_no == data.account_no).first():
+            raise HTTPException(
+                status_code=409,
+                detail="This account number is already registered.",
+            )
+
         user = User(
             name=data.name,
             email=data.email,

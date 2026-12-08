@@ -1,4 +1,3 @@
-
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -163,8 +162,10 @@ def test_signup_stores_a_bcrypt_hash(db):
 
 
 def test_signup_rejects_weak_password_with_a_helpful_message(db):
-    r = auth.signup(Signup(password="weak"), db)
-    assert "8-128 characters" in r["error"]
+    with pytest.raises(HTTPException) as exc:
+        auth.signup(Signup(password="weak"), db)
+    assert exc.value.status_code == 400
+    assert "8-128 characters" in exc.value.detail
     assert db.query(User).count() == 0
 
 

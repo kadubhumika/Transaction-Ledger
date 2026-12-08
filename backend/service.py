@@ -57,7 +57,7 @@ class AuthService:
     def signup(self, data, db: Session):
         valid, message = validator.validate(data)
         if not valid:
-            return {"error": message}
+            raise HTTPException(status_code=400, detail=message)
 
         user = User(
             name=data.name,
